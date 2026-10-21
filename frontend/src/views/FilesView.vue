@@ -137,8 +137,7 @@ watch(
 )
 
 function onDirLinkClick(e) {
-  if (e.ctrlKey || e.metaKey) e.stopPropagation()
-  else e.preventDefault()
+  e.preventDefault()
 }
 
 function onCrumbClick(e, path) {
@@ -1077,6 +1076,7 @@ onMounted(() => loadDir(route.query.path || ''))
     <template v-if="!menu.entry">
       <li><a href="#" @click.prevent="menuAction(newFile)">New File</a></li>
       <li><a href="#" @click.prevent="menuAction(newFolder)">New Folder</a></li>
+      <li v-if="clipboard"><a href="#" @click.prevent="menuAction(() => paste())">Paste</a></li>
     </template>
     <template v-else>
     <template v-if="singleSelected">
