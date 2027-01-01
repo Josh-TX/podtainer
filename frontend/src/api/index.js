@@ -109,6 +109,9 @@ export const volumesApi = {
 }
 
 export const filesApi = {
+  favorites: async () => (await request('/files/favorites')).favorites,
+  setFavorites: async (favorites) =>
+    (await request('/files/favorites', { method: 'PUT', body: JSON.stringify({ favorites }) })).favorites,
   list: async (path) => request(`/files?path=${enc(path || '')}`),
   read: (path) => request(`/files?path=${enc(path)}`),
   search: (path, q, regex) => request(`/files/search?path=${enc(path)}&q=${enc(q)}${regex ? '&regex=1' : ''}`),
@@ -129,6 +132,7 @@ export const filesApi = {
   chmod: (path, perm, recursive) =>
     request(`/files/chmod?path=${enc(path)}`, { method: 'POST', body: JSON.stringify({ perm, recursive }) }),
   downloadUrl: (path) => `/api/files?path=${enc(path)}&download=1`,
+  tarUrl: (paths) => `/api/files/tar?${paths.map((p) => `path=${enc(p)}`).join('&')}`,
   inlineUrl: (path) => `/api/files?path=${enc(path)}&download=1&inline=1`,
   async upload(path, file, overwrite) {
     const res = await fetch(`/api/files?path=${enc(path)}&upload=1${overwrite ? '&overwrite=1' : ''}`, { method: 'POST', body: file })

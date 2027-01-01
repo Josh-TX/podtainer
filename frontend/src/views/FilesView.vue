@@ -3,6 +3,7 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { filesApi } from '../api'
 import CodeEditor from '../components/CodeEditor.vue'
+import FavoritesDialog from '../components/FavoritesDialog.vue'
 import { humanSize, timeAgo, fullDate } from '../utils/format'
 
 const route = useRoute()
@@ -149,6 +150,38 @@ function onCrumbClick(e, path) {
 function openInNewTab(entry) {
   window.open(dirHref(fullPath(entry.name)), '_blank')
 }
+
+const favorites = ref([])
+const favOpen = ref(false)
+const favMenu = ref(null)
+const favDialog = ref(null)
+
+async function toggleFavorites() {
+  favOpen.value = !favOpen.value
+  if (!favOpen.value) return
+  try {
+    favorites.value = await filesApi.favorites()
+  } catch (e) {
+    dirError.value = e.message
+  }
+}
+
+function onFavoriteClick(e, path) {
+  if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return
+  favOpen.value = false
+  onCrumbClick(e, path)
+}
+
+function manageFavorites() {
+  favOpen.value = false
+  favDialog.value.open(currentPath.value)
+}
+
+function onFavOutside(e) {
+  if (!favMenu.value?.contains(e.target)) favOpen.value = false
+}
+onMounted(() => window.addEventListener('pointerdown', onFavOutside, true))
+onBeforeUnmount(() => window.removeEventListener('pointerdown', onFavOutside, true))
 
 const editingPath = ref(false)
 const crumbNav = ref(null)
@@ -346,13 +379,17 @@ async function refreshListing() {
   entries.value = data.entries
 }
 
-function triggerDownload(path) {
+function clickDownload(href, filename = '') {
   const a = document.createElement('a')
-  a.href = filesApi.downloadUrl(path)
-  a.download = path.split('/').pop()
+  a.href = href
+  a.download = filename // empty: the server's Content-Disposition names it
   document.body.appendChild(a)
   a.click()
   a.remove()
+}
+
+function triggerDownload(path) {
+  clickDownload(filesApi.downloadUrl(path), path.split('/').pop())
 }
 
 async function saveAndDownload() {
@@ -397,6 +434,28 @@ async function newFolder() {
 const selectedEntries = computed(() => sortedEntries.value.filter((e) => selection.value.has(e.name)))
 const singleSelected = computed(() => (selectedEntries.value.length === 1 ? selectedEntries.value[0] : null))
 const clipHere = computed(() => clipboard.value && clipboard.value.dir === currentPath.value)
+
+// a single file downloads as-is; folders and multiple items need a tar
+const needsTar = computed(() => selectedEntries.value.length > 1 || !!singleSelected.value?.isDir)
+const downloadLabel = computed(() => (needsTar.value ? 'Download tar' : 'Download'))
+function downloadSelected() {
+  const paths = selectedEntries.value.map((e) => fullPath(e.name))
+  if (!paths.length) return
+  if (needsTar.value) clickDownload(filesApi.tarUrl(paths))
+  else triggerDownload(paths[0])
+}
+
+const pasteIntoDir = computed(() => !!(clipboard.value && singleSelected.value?.isDir))
+// toolbar and Ctrl+V: into the selected folder if there is exactly one
+function pasteSelected() {
+  paste(pasteIntoDir.value ? fullPath(singleSelected.value.name) : currentPath.value)
+}
+
+const actionsMenu = ref(null)
+function actionsRun(fn) {
+  actionsMenu.value?.removeAttribute('open')
+  fn()
+}
 
 function clearSelection() {
   cancelRenameTimer()
@@ -730,8 +789,11 @@ async function openMenu(e, entry) {
   menu.value.y = Math.max(pad, y)
 }
 
+// Listens on window so gutters and space outside this component count too.
 function onBlankContextMenu(e) {
-  if (e.target.closest?.('tbody tr')) return
+  if (e.defaultPrevented) return // a row or the menu itself handled it
+  if (e.target.closest?.('header, dialog, input, textarea, .path-box a, .fav-menu')) return
+  e.preventDefault()
   openMenu(e, null)
 }
 
@@ -746,9 +808,12 @@ function menuAction(fn) {
 }
 
 function onKeydown(e) {
-  if (e.key === 'Escape') closeMenu()
+  if (e.key === 'Escape') {
+    closeMenu()
+    favOpen.value = false
+  }
   if (e.target.closest?.('input, textarea, select, dialog, [contenteditable]')) return
-  if (fileDialog.value?.open || searchDialog.value?.open || permDialog.value?.open || conflictDialog.value?.open) return
+  if (fileDialog.value?.open || searchDialog.value?.open || permDialog.value?.open || conflictDialog.value?.open || favDialog.value?.isOpen()) return
   const mod = e.ctrlKey || e.metaKey
   const key = e.key.toLowerCase()
   if (e.key === 'Escape') {
@@ -762,7 +827,7 @@ function onKeydown(e) {
   } else if (mod && key === 'c') {
     stash('copy')
   } else if (mod && key === 'v') {
-    paste()
+    pasteSelected()
   } else if (e.key === 'Delete') {
     deleteSelected()
   } else if (e.key === 'F2' && singleSelected.value) {
@@ -775,12 +840,14 @@ function onKeydown(e) {
 
 onMounted(() => {
   window.addEventListener('click', onWindowClick)
+  window.addEventListener('contextmenu', onBlankContextMenu)
   window.addEventListener('resize', closeMenu)
   window.addEventListener('scroll', closeMenu, true)
   window.addEventListener('keydown', onKeydown)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('click', onWindowClick)
+  window.removeEventListener('contextmenu', onBlankContextMenu)
   window.removeEventListener('resize', closeMenu)
   window.removeEventListener('scroll', closeMenu, true)
   window.removeEventListener('keydown', onKeydown)
@@ -922,14 +989,26 @@ onMounted(() => loadDir(route.query.path || ''))
     </span>
     <template v-if="selection.size">
       <template v-if="clipboard">
-        <button class="secondary" @click="paste()">Paste</button>
+        <button class="secondary" @click="pasteSelected">{{ pasteIntoDir ? 'Paste into' : 'Paste' }}</button>
         <button class="secondary" @click="cancelClipboard">Cancel {{ clipboard.mode }}</button>
       </template>
       <template v-else>
-        <button class="secondary" @click="stash('cut')">Cut</button>
-        <button class="secondary" @click="stash('copy')">Copy</button>
+        <button class="secondary desktop-only" @click="stash('cut')">Cut</button>
+        <button class="secondary desktop-only" @click="stash('copy')">Copy</button>
       </template>
-      <button class="secondary" @click="deleteSelected">Delete</button>
+      <button class="secondary desktop-only" @click="deleteSelected">Delete</button>
+      <button class="secondary desktop-only" @click="downloadSelected">{{ downloadLabel }}</button>
+      <details ref="actionsMenu" class="dropdown mobile-only">
+        <summary role="button" class="secondary">Actions</summary>
+        <ul>
+          <template v-if="!clipboard">
+            <li><a href="#" @click.prevent="actionsRun(() => stash('cut'))">Cut</a></li>
+            <li><a href="#" @click.prevent="actionsRun(() => stash('copy'))">Copy</a></li>
+          </template>
+          <li><a href="#" @click.prevent="actionsRun(downloadSelected)">{{ downloadLabel }}</a></li>
+          <li><a href="#" class="danger-link" @click.prevent="actionsRun(deleteSelected)">Delete</a></li>
+        </ul>
+      </details>
       <button class="secondary" @click="clearSelection">Deselect all</button>
     </template>
     <template v-else-if="clipboard">
@@ -977,6 +1056,22 @@ onMounted(() => loadDir(route.query.path || ''))
           >{{ sg }}</li>
         </ul>
       </template>
+      <div ref="favMenu" class="fav" @click.stop>
+        <!-- mousedown.prevent keeps the path input from blurring (and shifting the layout) -->
+        <button type="button" class="fav-trigger" aria-label="Favorites" aria-haspopup="true" :aria-expanded="favOpen" @mousedown.prevent @click="toggleFavorites">
+          <span class="desktop-only">Favorites</span><span :class="['chev', { up: favOpen }]"></span>
+        </button>
+        <ul v-if="favOpen" class="fav-menu" @mousedown.prevent>
+          <li v-for="f in favorites" :key="f.path">
+            <a :href="dirHref(f.path)" @click="onFavoriteClick($event, f.path)">{{ f.alias || f.path }}</a>
+          </li>
+          <li v-if="!favorites.length" class="muted fav-empty">No favorites</li>
+          <li class="fav-manage"><a href="#" @click.prevent="manageFavorites">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              Manage favorites
+            </a></li>
+        </ul>
+      </div>
     </div>
   </div>
 
@@ -1007,7 +1102,6 @@ onMounted(() => loadDir(route.query.path || ''))
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
-    @contextmenu.prevent="onBlankContextMenu"
   >
     <p v-if="dirLoading" aria-busy="true">Loading…</p>
     <template v-else>
@@ -1017,8 +1111,8 @@ onMounted(() => loadDir(route.query.path || ''))
             <th><span class="sortable" @click="setSort('name')">Name<span v-if="sortKey === 'name'" class="chev" :class="{ up: sortAsc }"></span></span></th>
             <th><span class="sortable" @click="setSort('size')">Size<span v-if="sortKey === 'size'" class="chev" :class="{ up: sortAsc }"></span></span></th>
             <th><span class="sortable" @click="setSort('modTime')">Modified<span v-if="sortKey === 'modTime'" class="chev" :class="{ up: sortAsc }"></span></span></th>
-            <th><span class="sortable" @click="setSort('mode')">Mode<span v-if="sortKey === 'mode'" class="chev" :class="{ up: sortAsc }"></span></span></th>
-            <th>Owner</th>
+            <th class="desktop-only"><span class="sortable" @click="setSort('mode')">Mode<span v-if="sortKey === 'mode'" class="chev" :class="{ up: sortAsc }"></span></span></th>
+            <th class="desktop-only">Owner</th>
           </tr>
         </thead>
         <tbody>
@@ -1040,6 +1134,7 @@ onMounted(() => loadDir(route.query.path || ''))
                 class="rename-input"
                 @click.stop
                 @dblclick.stop
+                @contextmenu.stop
                 @keydown.enter.prevent="commitRename"
                 @keydown.esc.stop.prevent="cancelRename"
                 @blur="commitRename"
@@ -1056,8 +1151,8 @@ onMounted(() => loadDir(route.query.path || ''))
               <template v-else>{{ humanSize(entry.size) }}</template>
             </td>
             <td class="muted" :title="fullDate(entry.modTime)">{{ timeAgo(entry.modTime, true) }}</td>
-            <td class="muted"><code>{{ entry.mode }}</code></td>
-            <td class="muted">{{ entry.owner }}:{{ entry.group }}</td>
+            <td class="muted desktop-only"><code>{{ entry.mode }}</code></td>
+            <td class="muted desktop-only">{{ entry.owner }}:{{ entry.group }}</td>
           </tr>
         </tbody>
       </table>
@@ -1089,6 +1184,7 @@ onMounted(() => loadDir(route.query.path || ''))
       <li><a href="#" @click.prevent="menuAction(() => stash('cut'))">Cut</a></li>
       <li><a href="#" @click.prevent="menuAction(() => stash('copy'))">Copy</a></li>
     </template>
+    <li v-if="needsTar"><a href="#" @click.prevent="menuAction(downloadSelected)">Download tar</a></li>
     <li v-if="clipboard && singleSelected?.isDir"><a href="#" @click.prevent="menuAction((e) => paste(fullPath(e.name)))">Paste into</a></li>
     <li v-if="singleSelected"><a href="#" @click.prevent="menuAction(openPerms)">Permissions</a></li>
     <li><a href="#" class="danger-link" @click.prevent="menuAction(deleteSelected)">Delete</a></li>
@@ -1152,6 +1248,8 @@ onMounted(() => loadDir(route.query.path || ''))
       </ul>
     </article>
   </dialog>
+
+  <FavoritesDialog ref="favDialog" @saved="favorites = $event" />
 
   <dialog ref="conflictDialog" @close="onConflictClose">
     <article>
@@ -1318,14 +1416,19 @@ onMounted(() => loadDir(route.query.path || ''))
   border: var(--pico-border-width) solid var(--pico-form-element-border-color);
   border-radius: var(--pico-border-radius);
   background: var(--pico-form-element-background-color);
-  padding: 0.25rem 0.75rem;
+  padding: 0 0 0 0.75rem;
   cursor: text;
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
 }
 .path-box:focus-within {
   border-color: var(--pico-form-element-active-border-color);
 }
 .path-box nav[aria-label='breadcrumb'] {
   display: block;
+  flex: 1;
+  margin: 0.25rem 0;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -1345,6 +1448,75 @@ onMounted(() => loadDir(route.query.path || ''))
   min-height: 1.75rem;
   align-items: center;
 }
+.fav {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+  cursor: default;
+}
+.fav-trigger {
+  display: flex;
+  align-items: center;
+  width: auto;
+  margin: 0;
+  padding: 0 0.75rem;
+  border: 0;
+  border-left: var(--pico-border-width) solid var(--pico-form-element-border-color);
+  /* follow the box's corners on the right, square against the path */
+  border-radius: 0 calc(var(--pico-border-radius) - var(--pico-border-width)) calc(var(--pico-border-radius) - var(--pico-border-width)) 0;
+  background: var(--pico-secondary-background);
+  color: var(--pico-secondary-inverse);
+  font-size: 0.9rem;
+}
+.fav-trigger:hover {
+  background: var(--pico-secondary-hover-background);
+}
+.fav-trigger .desktop-only + .chev {
+  margin-left: 0.5em;
+}
+.fav-menu {
+  position: absolute;
+  right: -1px;
+  top: 100%;
+  z-index: 50;
+  min-width: 12rem;
+  max-width: calc(100% + 2px);
+  max-height: 60vh;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding: 0.25rem 0;
+  background: var(--pico-card-background-color, var(--pico-background-color));
+  border: var(--pico-border-width) solid var(--pico-form-element-border-color);
+  border-radius: var(--pico-border-radius);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.fav-menu li {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fav-menu a {
+  display: block;
+  padding: 0.35rem 0.75rem;
+  text-decoration: none;
+  color: var(--pico-contrast);
+  overflow-wrap: anywhere;
+}
+.fav-menu a:hover {
+  background: rgba(59, 130, 246, 0.2);
+}
+.fav-menu li.fav-manage a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+}
+.fav-menu li.fav-empty {
+  padding: 0.35rem 0.75rem;
+}
+.fav-menu li.fav-manage {
+  border-top: 1px solid var(--pico-muted-border-color);
+}
 .path-root {
   position: absolute;
   left: 0.75rem;
@@ -1357,8 +1529,10 @@ onMounted(() => loadDir(route.query.path || ''))
   user-select: none;
 }
 .path-input {
+  flex: 1;
+  min-width: 0;
   width: 100%;
-  margin: 0;
+  margin: 0.25rem 0;
   padding: 0.2rem 0 0.2rem 1.5ch;
   font-size: 1rem;
   border: 0;
@@ -1430,6 +1604,21 @@ table.rows tbody tr.selected td:first-child {
 }
 table.rows tbody tr.selected td:last-child {
   box-shadow: inset -1px 1px 0 var(--sel-border), inset 0 -1px 0 var(--sel-border);
+}
+.mobile-only {
+  display: none;
+}
+/* same breakpoint as the nav in App.vue */
+@media (max-width: 900px) {
+  .desktop-only {
+    display: none;
+  }
+  .mobile-only {
+    display: block;
+  }
+  table.rows tbody tr.selected td:nth-child(3) {
+    box-shadow: inset -1px 1px 0 var(--sel-border), inset 0 -1px 0 var(--sel-border);
+  }
 }
 table.rows tbody tr.cut td {
   opacity: 0.45;

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -60,6 +61,44 @@ func getFiles() http.HandlerFunc {
 			return
 		}
 		writeJSON(w, map[string]any{"isDir": false, "path": p, "size": size, "editable": editable, "content": content})
+	}
+}
+
+// getFilesTar streams the repeated ?path= params as a single tar download.
+func getFilesTar() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var paths []string
+		for _, raw := range r.URL.Query()["path"] {
+			p, err := files.Clean(raw)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			if _, _, err := files.Stat(p); err != nil {
+				writeErr(w, 404, err)
+				return
+			}
+			paths = append(paths, p)
+		}
+		if len(paths) == 0 {
+			writeErr(w, 400, fmt.Errorf("path required"))
+			return
+		}
+		// one item is named after itself, several after their parent folder
+		name := filepath.Base(paths[0])
+		if len(paths) > 1 {
+			name = filepath.Base(filepath.Dir(paths[0]))
+		}
+		if name == "/" {
+			name = "root"
+		}
+		w.Header().Set("Content-Type", "application/x-tar")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".tar"}))
+		if err := files.WriteTar(w, paths); err != nil {
+			log.Printf("tar download: %v", err)
+			// headers are already sent: abort so the browser reports a failed download
+			panic(http.ErrAbortHandler)
+		}
 	}
 }
 

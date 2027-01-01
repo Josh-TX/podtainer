@@ -12,12 +12,13 @@ type Config struct {
 	Version kong.VersionFlag `short:"v" help:"Print version and exit."`
 
 	// Derived from XDG paths; not CLI flags.
-	StacksDir      string `kong:"-"`
-	QuadletDir     string `kong:"-"`
-	SystemdUnitDir string `kong:"-"`
-	EnvironmentDir string `kong:"-"`
-	AuthFile       string `kong:"-"`
-	FavoritesFile  string `kong:"-"`
+	StacksDir         string `kong:"-"`
+	QuadletDir        string `kong:"-"`
+	SystemdUnitDir    string `kong:"-"`
+	EnvironmentDir    string `kong:"-"`
+	AuthFile          string `kong:"-"`
+	FavoritesFile     string `kong:"-"`
+	PathFavoritesFile string `kong:"-"`
 }
 
 // Load parses args (typically os.Args[1:]); flags override env vars, which override defaults.
@@ -69,5 +70,6 @@ func (c *Config) resolveDirs() error {
 	c.EnvironmentDir = filepath.Join(xdgConfig, "environment.d")
 	c.AuthFile = filepath.Join(xdgConfig, "podtainer", "htpasswd")
 	c.FavoritesFile = filepath.Join(xdgConfig, "podtainer", "systemd-favorites.txt")
+	c.PathFavoritesFile = filepath.Join(xdgConfig, "podtainer", "path-favorites.json")
 	return nil
 }
