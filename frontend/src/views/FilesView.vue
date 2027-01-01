@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { filesApi } from '../api'
+import { uploads, enqueueUpload, isUploadPending } from '../uploads'
 import CodeEditor from '../components/CodeEditor.vue'
 import FavoritesDialog from '../components/FavoritesDialog.vue'
 import { humanSize, timeAgo, fullDate } from '../utils/format'
@@ -921,34 +922,38 @@ function triggerUpload() {
   fileInput.value.click()
 }
 
-async function uploadFiles(fileList) {
-  const list = Array.from(fileList)
+function uploadFiles(fileList) {
+  let list = Array.from(fileList)
   if (!list.length) return
   const existing = new Set(entries.value.map((e) => e.name))
-  const conflicts = list.filter((f) => existing.has(f.name)).map((f) => f.name)
-  if (conflicts.length && !confirm(`Overwrite existing: ${conflicts.join(', ')}?`)) {
-    list.splice(0, list.length, ...list.filter((f) => !existing.has(f.name)))
+  const dir = currentPath.value
+  // A file still in the upload queue counts as existing too.
+  const exists = (f) => existing.has(f.name) || isUploadPending(joinPath(dir, f.name))
+  const conflicts = list.filter(exists)
+  let overwrite = new Set(conflicts)
+  if (conflicts.length && !confirm(`Overwrite existing: ${conflicts.map((f) => f.name).join(', ')}?`)) {
+    list = list.filter((f) => !overwrite.has(f))
+    overwrite = new Set()
   }
   dirError.value = ''
-  const errors = []
-  for (const f of list) {
-    try {
-      await filesApi.upload(fullPath(f.name), f, existing.has(f.name))
-    } catch (e) {
-      errors.push(`${f.name}: ${e.message}`)
-    }
-  }
-  if (errors.length) dirError.value = errors.join('; ')
-  try {
-    await refreshListing()
-  } catch (e) {
-    dirError.value = e.message
-  }
+  for (const f of list) enqueueUpload(joinPath(dir, f.name), f, overwrite.has(f))
 }
 
-async function onUploadChange(e) {
-  const files = e.target.files
-  await uploadFiles(files)
+// Refresh as each upload lands in the folder being viewed.
+watch(
+  () => uploads.lastDone,
+  async ({ path }) => {
+    if (joinPath(currentPath.value, path.split('/').pop()) !== path) return
+    try {
+      await refreshListing()
+    } catch (e) {
+      dirError.value = e.message
+    }
+  },
+)
+
+function onUploadChange(e) {
+  uploadFiles(e.target.files)
   e.target.value = ''
 }
 

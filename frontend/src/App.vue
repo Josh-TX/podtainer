@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import { authApi } from './api'
 import { authState } from './api/authState.js'
 import LoginView from './views/LoginView.vue'
+import UploadToast from './components/UploadToast.vue'
+import { cancelAllUploads } from './uploads'
 
 const route = useRoute()
 const menuOpen = ref(false)
@@ -19,6 +21,7 @@ async function refreshAuth() {
 }
 
 async function logout() {
+  cancelAllUploads()
   await authApi.logout()
   authState.authenticated = false
 }
@@ -66,6 +69,7 @@ onMounted(refreshAuth)
     <main class="container-fluid">
       <RouterView />
     </main>
+    <UploadToast />
   </div>
 </template>
 

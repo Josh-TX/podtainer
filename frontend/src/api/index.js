@@ -134,11 +134,28 @@ export const filesApi = {
   downloadUrl: (path) => `/api/files?path=${enc(path)}&download=1`,
   tarUrl: (paths) => `/api/files/tar?${paths.map((p) => `path=${enc(p)}`).join('&')}`,
   inlineUrl: (path) => `/api/files?path=${enc(path)}&download=1&inline=1`,
-  async upload(path, file, overwrite) {
-    const res = await fetch(`/api/files?path=${enc(path)}&upload=1${overwrite ? '&overwrite=1' : ''}`, { method: 'POST', body: file })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(body.error || res.statusText)
-    return body
+  // XHR rather than fetch, which can't report upload progress.
+  upload(path, file, overwrite, { onProgress, signal } = {}) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `/api/files?path=${enc(path)}&upload=1${overwrite ? '&overwrite=1' : ''}`)
+      xhr.upload.onprogress = (e) => onProgress?.(e.loaded)
+      xhr.onload = () => {
+        if (xhr.status === 401) authState.authenticated = false
+        let body = {}
+        try {
+          body = JSON.parse(xhr.responseText)
+        } catch {
+          // not JSON, e.g. a proxy error page
+        }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(body)
+        else reject(new Error(body.error || xhr.statusText || `HTTP ${xhr.status}`))
+      }
+      xhr.onerror = () => reject(new Error('network error'))
+      xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'))
+      signal?.addEventListener('abort', () => xhr.abort())
+      xhr.send(file)
+    })
   },
 }
 

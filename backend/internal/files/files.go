@@ -203,16 +203,60 @@ func exists(p string) bool {
 }
 
 // Upload streams r to p. Without overwrite it refuses an existing path.
+//
+// Data goes to a temp file that's moved into place once complete, so a
+// cancelled or failed upload leaves no partial file and keeps any original.
+// It also allows replacing a running executable, which can't be written in
+// place ("text file busy").
 func Upload(r io.Reader, p string, overwrite bool) error {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	if !overwrite {
-		flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	alreadyExists := fmt.Errorf("%q already exists", filepath.Base(p))
+	if !overwrite && exists(p) {
+		return alreadyExists
 	}
-	f, err := os.OpenFile(p, flags, 0o644)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%q already exists", filepath.Base(p))
+	mode := fs.FileMode(0o644)
+	if info, err := os.Stat(p); overwrite && err == nil {
+		// Devices, pipes etc. must be written to, not replaced.
+		if !info.Mode().IsRegular() {
+			return writeInPlace(r, p)
 		}
+		mode = info.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+		// Replace a symlink's target rather than the link itself.
+		if p, err = filepath.EvalSymlinks(p); err != nil {
+			return err
+		}
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".upload-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // no-op once renamed
+	defer f.Close()
+	if _, err := io.Copy(f, r); err != nil {
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if !overwrite {
+		// Unlike rename, link won't clobber a file created in the meantime.
+		err := os.Link(f.Name(), p)
+		if err == nil {
+			return nil
+		}
+		// Otherwise the filesystem may not support hard links: rename instead.
+		if exists(p) {
+			return alreadyExists
+		}
+	}
+	return os.Rename(f.Name(), p)
+}
+
+func writeInPlace(r io.Reader, p string) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(f, r); err != nil {
